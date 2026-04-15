@@ -2,278 +2,184 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-import time
 from datetime import datetime, timedelta
+import time
 
-# Page config
+# ── Page Config ────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="IoT Sensor Dashboard",
     page_icon="📡",
-    layout="wide",
-    initial_sidebar_state="expanded"
+    layout="wide"
 )
 
-# Custom CSS
+# ── Styling ────────────────────────────────────────────────────────────────
 st.markdown("""
-<style>
-    .main-header {
-        font-size: 2.5rem;
-        font-weight: bold;
-        color: #1f77b4;
-        text-align: center;
-        margin-bottom: 2rem;
-    }
+    <style>
     .metric-card {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        padding: 1.5rem;
-        border-radius: 15px;
-        color: white;
+        background: #1e1e2e;
+        border-radius: 12px;
+        padding: 20px;
         text-align: center;
-        box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        border: 1px solid #333;
     }
     .metric-value {
-        font-size: 2.5rem;
-        font-weight: bold;
+        font-size: 2.2rem;
+        font-weight: 700;
+        color: #a78bfa;
     }
     .metric-label {
-        font-size: 0.9rem;
-        opacity: 0.9;
+        font-size: 0.85rem;
+        color: #888;
+        margin-top: 4px;
     }
-    .device-status {
-        padding: 0.5rem 1rem;
-        border-radius: 20px;
-        font-weight: bold;
-        display: inline-block;
-    }
-    .online { background-color: #00cc66; color: white; }
-    .warning { background-color: #ff9900; color: white; }
-    .offline { background-color: #ff4444; color: white; }
-</style>
+    .status-ok   { color: #34d399; font-weight: 600; }
+    .status-warn { color: #f59e0b; font-weight: 600; }
+    .status-crit { color: #f87171; font-weight: 600; }
+    </style>
 """, unsafe_allow_html=True)
 
-# Initialize session state
-if 'data_history' not in st.session_state:
-    st.session_state.data_history = {
-        'Device_A': {'timestamps': [], 'temperature': [], 'humidity': [], 'air_quality': [], 'light': []},
-        'Device_B': {'timestamps': [], 'temperature': [], 'humidity': [], 'air_quality': [], 'light': []},
-        'Device_C': {'timestamps': [], 'temperature': [], 'humidity': [], 'air_quality': [], 'light': []}
+# ── Sensor Simulation ──────────────────────────────────────────────────────
+DEVICES = ["Device A", "Device B", "Device C"]
+
+def generate_reading(device_index, timestamp):
+    base_temp     = 24 + device_index * 2
+    base_humidity = 55 + device_index * 5
+    base_aqi      = 40 + device_index * 10
+    base_light    = 300 + device_index * 100
+
+    return {
+        "timestamp":   timestamp,
+        "device":      DEVICES[device_index],
+        "temperature": round(base_temp     + np.random.normal(0, 1.5), 1),
+        "humidity":    round(base_humidity + np.random.normal(0, 3.0), 1),
+        "aqi":         round(base_aqi      + np.random.normal(0, 5.0), 1),
+        "light":       round(base_light    + np.random.normal(0, 40),  1),
     }
 
-if 'running' not in st.session_state:
-    st.session_state.running = True
+def generate_history(n=30):
+    rows = []
+    now  = datetime.now()
+    for i in range(n):
+        ts = now - timedelta(seconds=(n - i) * 2)
+        for d in range(len(DEVICES)):
+            rows.append(generate_reading(d, ts))
+    return pd.DataFrame(rows)
 
-# Sidebar controls
-st.sidebar.header("⚙️ Dashboard Controls")
+def get_status(value, warn, crit):
+    if value >= crit:  return "🔴 Critical", "status-crit"
+    if value >= warn:  return "🟡 Warning",  "status-warn"
+    return "🟢 Normal", "status-ok"
 
-devices = ['Device_A', 'Device_B', 'Device_C']
-selected_devices = st.sidebar.multiselect(
-    "Select Devices to Monitor",
-    devices,
-    default=devices
-)
+# ── Session State ──────────────────────────────────────────────────────────
+if "history" not in st.session_state:
+    st.session_state.history  = generate_history()
+if "running" not in st.session_state:
+    st.session_state.running  = False
 
-update_interval = st.sidebar.slider("Update Interval (seconds)", 1, 10, 2)
-max_points = st.sidebar.slider("Chart History (points)", 10, 100, 50)
+# ── Header ─────────────────────────────────────────────────────────────────
+st.title("📡 IoT Sensor Dashboard")
+st.markdown("Real-time monitoring of simulated IoT sensor nodes across multiple devices.")
+st.markdown("---")
 
-col1, col2 = st.sidebar.columns(2)
-if col1.button("▶️ Start", use_container_width=True):
-    st.session_state.running = True
-if col2.button("⏸️ Pause", use_container_width=True):
-    st.session_state.running = False
+# ── Sidebar ────────────────────────────────────────────────────────────────
+st.sidebar.header("⚙️ Settings")
+selected_device = st.sidebar.selectbox("Select Device", ["All Devices"] + DEVICES)
+refresh_rate    = st.sidebar.slider("Refresh Rate (seconds)", 1, 5, 2)
+show_raw        = st.sidebar.checkbox("Show Raw Data Table", value=False)
 
 st.sidebar.markdown("---")
-st.sidebar.info("💡 Data simulates in real-time. Charts auto-update.")
+st.sidebar.markdown("### 🚨 Alert Thresholds")
+temp_warn  = st.sidebar.slider("Temp Warning (°C)",  25, 35, 28)
+temp_crit  = st.sidebar.slider("Temp Critical (°C)", 30, 45, 35)
+hum_warn   = st.sidebar.slider("Humidity Warning (%)", 60, 80, 70)
+aqi_warn   = st.sidebar.slider("AQI Warning",  50, 100, 70)
+aqi_crit   = st.sidebar.slider("AQI Critical", 80, 150, 100)
 
-# Title
-st.markdown('<div class="main-header">📡 IoT Sensor Dashboard</div>', unsafe_allow_html=True)
+# ── Controls ───────────────────────────────────────────────────────────────
+col_btn1, col_btn2, _ = st.columns([1, 1, 6])
+with col_btn1:
+    if st.button("▶ Start Live Feed"):
+        st.session_state.running = True
+with col_btn2:
+    if st.button("⏹ Stop"):
+        st.session_state.running = False
 
-# Generate simulated sensor data
-def generate_sensor_data(device_id):
-    # FIX: Use hash of device_id instead of trying to convert 'A' to int
-    device_hash = hash(device_id) % 1000
-    np.random.seed(device_hash + int(datetime.now().timestamp()) % 1000)
-    
-    # Base values with some randomness
-    temp = 20 + 10 * np.sin(datetime.now().timestamp() / 100) + np.random.normal(0, 2)
-    humidity = 50 + 20 * np.sin(datetime.now().timestamp() / 150) + np.random.normal(0, 5)
-    air_quality = 100 + 50 * np.sin(datetime.now().timestamp() / 200) + np.random.normal(0, 10)
-    light = 500 + 300 * np.sin(datetime.now().timestamp() / 50) + np.random.normal(0, 50)
-    
-    return {
-        'temperature': round(temp, 1),
-        'humidity': round(humidity, 1),
-        'air_quality': max(0, round(air_quality, 0)),
-        'light': max(0, round(light, 0))
-    }
+# ── Filter Data ────────────────────────────────────────────────────────────
+df = st.session_state.history.copy()
+if selected_device != "All Devices":
+    df = df[df["device"] == selected_device]
 
-# Update data for all devices
-def update_data():
-    current_time = datetime.now()
-    
-    for device in devices:
-        data = generate_sensor_data(device)
-        history = st.session_state.data_history[device]
-        
-        history['timestamps'].append(current_time)
-        history['temperature'].append(data['temperature'])
-        history['humidity'].append(data['humidity'])
-        history['air_quality'].append(data['air_quality'])
-        history['light'].append(data['light'])
-        
-        # Keep only last max_points
-        if len(history['timestamps']) > max_points:
-            for key in history:
-                history[key] = history[key][-max_points:]
+latest = df.sort_values("timestamp").groupby("device").last().reset_index()
 
-# Main dashboard
+# ── Metric Cards ───────────────────────────────────────────────────────────
+st.subheader("📊 Latest Readings")
+for _, row in latest.iterrows():
+    st.markdown(f"**{row['device']}**")
+    c1, c2, c3, c4 = st.columns(4)
+
+    t_status, t_class = get_status(row["temperature"], temp_warn, temp_crit)
+    h_status, h_class = get_status(row["humidity"],    hum_warn,  hum_warn + 15)
+    a_status, a_class = get_status(row["aqi"],         aqi_warn,  aqi_crit)
+
+    with c1:
+        st.metric("🌡️ Temperature", f"{row['temperature']} °C")
+        st.markdown(f"<span class='{t_class}'>{t_status}</span>", unsafe_allow_html=True)
+    with c2:
+        st.metric("💧 Humidity", f"{row['humidity']} %")
+        st.markdown(f"<span class='{h_class}'>{h_status}</span>", unsafe_allow_html=True)
+    with c3:
+        st.metric("🌫️ Air Quality (AQI)", f"{row['aqi']}")
+        st.markdown(f"<span class='{a_class}'>{a_status}</span>", unsafe_allow_html=True)
+    with c4:
+        st.metric("💡 Light Intensity", f"{row['light']} lx")
+        st.markdown("<span class='status-ok'>🟢 Normal</span>", unsafe_allow_html=True)
+    st.markdown("---")
+
+# ── Charts ─────────────────────────────────────────────────────────────────
+st.subheader("📈 Sensor History")
+
+def make_chart(df, column, title, unit, color):
+    fig = go.Figure()
+    for device in df["device"].unique():
+        d = df[df["device"] == device].sort_values("timestamp")
+        fig.add_trace(go.Scatter(
+            x=d["timestamp"], y=d[column],
+            mode="lines+markers", name=device,
+            line=dict(width=2)
+        ))
+    fig.update_layout(
+        title=f"{title} ({unit})",
+        plot_bgcolor="#0f0f1a",
+        paper_bgcolor="#0f0f1a",
+        font_color="#ccc",
+        height=280,
+        margin=dict(l=20, r=20, t=40, b=20),
+        legend=dict(orientation="h", y=-0.2)
+    )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(gridcolor="#222")
+    return fig
+
+col1, col2 = st.columns(2)
+with col1:
+    st.plotly_chart(make_chart(df, "temperature", "Temperature", "°C",  "#a78bfa"), use_container_width=True)
+    st.plotly_chart(make_chart(df, "aqi",         "Air Quality", "AQI", "#f87171"), use_container_width=True)
+with col2:
+    st.plotly_chart(make_chart(df, "humidity", "Humidity",        "%",  "#34d399"), use_container_width=True)
+    st.plotly_chart(make_chart(df, "light",    "Light Intensity", "lx", "#f59e0b"), use_container_width=True)
+
+# ── Raw Data ───────────────────────────────────────────────────────────────
+if show_raw:
+    st.subheader("🗃️ Raw Sensor Data")
+    st.dataframe(df.sort_values("timestamp", ascending=False).head(50), use_container_width=True)
+
+# ── Live Feed Loop ─────────────────────────────────────────────────────────
 if st.session_state.running:
-    update_data()
-
-# Display metrics for selected devices
-if selected_devices:
-    cols = st.columns(len(selected_devices))
-    
-    for idx, device in enumerate(selected_devices):
-        with cols[idx]:
-            history = st.session_state.data_history[device]
-            if history['timestamps']:
-                latest_temp = history['temperature'][-1]
-                latest_humidity = history['humidity'][-1]
-                
-                # Status indicator
-                status = "online"
-                if latest_temp > 35 or latest_temp < 5:
-                    status = "warning"
-                
-                st.markdown(f"""
-                <div style="text-align: center; margin-bottom: 1rem;">
-                    <span class="device-status {status}">● {device}</span>
-                </div>
-                """, unsafe_allow_html=True)
-                
-                # Metrics
-                m1, m2 = st.columns(2)
-                with m1:
-                    st.metric("🌡️ Temp", f"{latest_temp}°C", 
-                             f"{latest_temp - history['temperature'][-2]:+.1f}°" if len(history['temperature']) > 1 else None)
-                with m2:
-                    st.metric("💧 Humidity", f"{latest_humidity}%",
-                             f"{latest_humidity - history['humidity'][-2]:+.1f}%" if len(history['humidity']) > 1 else None)
-                
-                m3, m4 = st.columns(2)
-                with m3:
-                    st.metric("🌬️ Air Quality", f"{history['air_quality'][-1]} AQI")
-                with m4:
-                    st.metric("💡 Light", f"{history['light'][-1]} lux")
-
-# Charts
-st.markdown("---")
-
-if selected_devices:
-    # Temperature Chart
-    fig_temp = go.Figure()
-    for device in selected_devices:
-        history = st.session_state.data_history[device]
-        if history['timestamps']:
-            fig_temp.add_trace(go.Scatter(
-                x=history['timestamps'],
-                y=history['temperature'],
-                mode='lines+markers',
-                name=device,
-                line=dict(width=3)
-            ))
-    
-    fig_temp.update_layout(
-        title="🌡️ Temperature Over Time",
-        xaxis_title="Time",
-        yaxis_title="Temperature (°C)",
-        height=400,
-        template="plotly_white",
-        hovermode="x unified"
-    )
-    st.plotly_chart(fig_temp, use_container_width=True)
-
-    # Humidity Chart
-    fig_humidity = go.Figure()
-    for device in selected_devices:
-        history = st.session_state.data_history[device]
-        if history['timestamps']:
-            fig_humidity.add_trace(go.Scatter(
-                x=history['timestamps'],
-                y=history['humidity'],
-                mode='lines+markers',
-                name=device,
-                line=dict(width=3, dash='dash')
-            ))
-    
-    fig_humidity.update_layout(
-        title="💧 Humidity Over Time",
-        xaxis_title="Time",
-        yaxis_title="Humidity (%)",
-        height=400,
-        template="plotly_white"
-    )
-    st.plotly_chart(fig_humidity, use_container_width=True)
-
-    # Combined Air Quality & Light
-    fig_combined = make_subplots(specs=[[{"secondary_y": True}]])
-    
-    for device in selected_devices:
-        history = st.session_state.data_history[device]
-        if history['timestamps']:
-            fig_combined.add_trace(
-                go.Scatter(
-                    x=history['timestamps'],
-                    y=history['air_quality'],
-                    mode='lines',
-                    name=f"{device} - Air Quality",
-                    line=dict(width=2)
-                ),
-                secondary_y=False
-            )
-            fig_combined.add_trace(
-                go.Scatter(
-                    x=history['timestamps'],
-                    y=history['light'],
-                    mode='lines',
-                    name=f"{device} - Light",
-                    line=dict(width=2, dash='dot')
-                ),
-                secondary_y=True
-            )
-    
-    fig_combined.update_layout(
-        title="🌬️ Air Quality & 💡 Light Intensity",
-        height=400,
-        template="plotly_white",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02)
-    )
-    fig_combined.update_yaxes(title_text="Air Quality (AQI)", secondary_y=False)
-    fig_combined.update_yaxes(title_text="Light (lux)", secondary_y=True)
-    
-    st.plotly_chart(fig_combined, use_container_width=True)
-
-# Data table
-with st.expander("📊 View Raw Data"):
-    for device in selected_devices:
-        history = st.session_state.data_history[device]
-        if history['timestamps']:
-            df = pd.DataFrame({
-                'Timestamp': history['timestamps'],
-                'Temperature (°C)': history['temperature'],
-                'Humidity (%)': history['humidity'],
-                'Air Quality (AQI)': history['air_quality'],
-                'Light (lux)': history['light']
-            })
-            st.subheader(f"{device} Data")
-            st.dataframe(df.tail(10), use_container_width=True)
-
-# Auto-refresh
-if st.session_state.running:
-    time.sleep(update_interval)
+    now = datetime.now()
+    new_rows = [generate_reading(d, now) for d in range(len(DEVICES))]
+    st.session_state.history = pd.concat(
+        [st.session_state.history, pd.DataFrame(new_rows)],
+        ignore_index=True
+    ).tail(300)
+    time.sleep(refresh_rate)
     st.rerun()
-
-# Footer
-st.markdown("---")
-st.caption("🔧 Built with Streamlit | Simulated IoT Sensor Data")
